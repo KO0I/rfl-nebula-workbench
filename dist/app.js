@@ -1,6 +1,7 @@
 import './texture-presets.js';
 import './reference-presets.js';
-const texturePresets={...globalThis.NEBULA_TEXTURE_PRESETS,...globalThis.NEBULA_REFERENCE_PRESETS};
+import './portrait-presets.js';
+const texturePresets={...globalThis.NEBULA_TEXTURE_PRESETS,...globalThis.NEBULA_REFERENCE_PRESETS,...globalThis.NEBULA_PORTRAITS};
 const $ = id => document.getElementById(id);
 const palettes = [
  ['#09091b','#221a44','#522e79','#914aa9','#e188d0','#f8dcf4'],
@@ -9,7 +10,8 @@ const palettes = [
  ['#180d1b','#472039','#943151','#d75b76','#f3a7ac','#ffe5d6'],
  ['#0b0f18','#2c3549','#59677b','#8b9bac','#bfcfda','#eff7ff'],
  null, ['#060e21','#122b4f','#2c588e','#628fc5','#abd7f5','#edf9ff'],
- ['#080b19','#161a3d','#292b70','#3b4fad','#5188d0','#a3c5e9']
+ ['#080b19','#161a3d','#292b70','#3b4fad','#5188d0','#a3c5e9'],
+ ['#050410','#4e0e32','#991838','#e43340','#ff785f','#ffe4c5']
 ];
 // id, label, min, max, step, default, C parameter, container
 const specs = [
@@ -43,7 +45,13 @@ const cometSpecs = [
  ['comet-flow','Outward flow',.1,3,.05,1,16,'comet-ranges']
 ];
 const cometPresets={'comet-filaments':1,'comet-cyan':2,'scorched-trail':3};
-let galaxyMode=false,galaxyPrevious=null,galaxyFocus=false,galaxyTarget=null;
+let ejectaMode=false;
+let wingsMode=false; // Crimson Wings uses a seeded filament volume.
+let galaxyMode=false; // Keep the existing galaxy-specific gestures separate from filament controls.
+let galaxyFocus=false; // Cluster or local system view.
+let galaxyTarget=null; // Location selected in the galaxy.
+let volumePrevious=null; // Restore the user's settings after viewing a browser volume.
+const volumeControls=['width','height','background','zoom','speed','star-glow','rfl-side'];
 let cometMode=0,cometPrevious=null;
 function cometParams(){return [cometMode,...cometSpecs.map(([id])=>Number($(id).value))];}
 function updateCometCompass(){
@@ -72,7 +80,7 @@ let colors = [...palettes[0]], worker, last = null, mode = 'volume', view = 'art
 let reflectionColors=['#02081e','#05164b','#0c308c','#1952dc','#2d73ff','#5596ff'];
 let exportingRfl = false;
 let busy = false, dirty = true, failed = false, seq = 0, paused = false;
-let time = 0, yaw = 0, pitch = .20, lastTick = performance.now(), lastSend = 0;
+let time = 0, yaw = 0, pitch = .20, lastTick = performance.now() /* Clock reading in milliseconds for nebula workbench app. */, lastSend = 0;
 let pointer = null, novaMode = false, novaPrevious = null, sceneRevision = 0;
 let imagePreset='',imagePrevious=null;
 let blueReflectionPrevious=null;
@@ -80,9 +88,13 @@ let compactMode=0,compactPrevious=null;
 const compactPresets={'active-black-hole':1,'protostellar-disk':5};
 function setColors(c) {
  colors = [...c]; $('swatches').replaceChildren();
- colors.forEach((hex,i) => {
+ colors.forEach((
+   hex,
+   i
+ ) => {
+  if(ejectaMode && i!==3)return;
   const el = document.createElement('input');
-  el.type = 'color'; el.value = hex; el.title = `Palette color ${i+1}`;
+  el.type = 'color'; el.value = hex; el.title = ejectaMode?'Source star color':`Palette color ${i+1}`;
   el.setAttribute('aria-label',el.title);
   el.addEventListener('input',() => {colors[i]=el.value; $('palette').value='5'; dirty=true});
   $('swatches').append(el);
@@ -90,7 +102,10 @@ function setColors(c) {
 }
 function setReflectionColors() {
  $('reflection-swatches').replaceChildren();
- reflectionColors.forEach((hex,i)=>{
+ reflectionColors.forEach((
+   hex,
+   i
+ )=>{
   const el=document.createElement('input');el.type='color';el.value=hex;
   el.title=`Reflection color ${i+1}`;el.setAttribute('aria-label',el.title);
   el.addEventListener('input',()=>{reflectionColors[i]=el.value;dirty=true});
@@ -112,7 +127,10 @@ function updateOutputs() {
  $('speed-val').textContent = `${Number($('speed').value).toFixed(2).replace(/0+$/,'').replace(/\.$/,'')}×`;
  $('zoom-val').textContent = `${Number($('zoom').value).toFixed(2)}×`;
  const count = +$('star-count').value, jets = Math.round(count*$('jet-fraction').value);
- if(texturePresets[imagePreset]?.reference) $('star-summary').textContent=`${texturePresets[imagePreset].stars.length} stars · shifting 3D clouds`;
+ const asset = texturePresets[imagePreset]; // Reference star catalogues can be extracted on load.
+
+ if(asset?.starLimit) $('star-summary').textContent=`RFL includes the ${asset.starLimit} brightest stars. Fainter stars appear in the preview.`;
+ else if(asset?.reference) $('star-summary').textContent=`${asset.stars.length} stars · shifting 3D clouds`;
  else if(compactMode===5) $('star-summary').textContent='1 young star · slow volumetric disk · 2 gentle Herbig–Haro jets';
  else if(compactMode) $('star-summary').textContent=`1 compact object · 2 jets · ${Number($('jet-length').value).toFixed(2)} ly per beam`;
  else if(!novaMode) $('star-summary').textContent = `${count} stars · ${jets} jet sources (${jets*2} lobes)`;
@@ -138,11 +156,12 @@ function updateOutputs() {
  $('dither').disabled=!!imagePreset;
  $('softness').disabled=!!compactMode||flatImage;
  for(const swatch of $('swatches').children)swatch.disabled=!!imagePreset||!!compactMode;
- if(texturePresets[imagePreset]?.reference){
+
+ if (asset?.reference) {
   for(const [id] of starSpecs) $(id).disabled=id!=='star-glow'||flatImage;
   $('mix').disabled=true;
   $('layer2').disabled=true;
-  $('softness').disabled=flatImage;$('stretch').disabled=flatImage;
+  $('softness').disabled=$('stretch').disabled=$('threshold').disabled=flatImage;
  }
  $('seed').disabled=$('random').disabled=flatImage;
  $('comet-controls').hidden=$('comet-compass').hidden=!cometMode;
@@ -156,7 +175,7 @@ function updateOutputs() {
   $('star-summary').textContent='External illuminating star · no bipolar jets';
  }
  for(const id of ['galaxy-cluster-focus','galaxy-system-focus','galaxy-arm-focus','galaxy-location-note'])$(id).hidden=!galaxyMode;
- $('zoom').max=galaxyMode?512:24;
+ $('zoom').max=galaxyMode?512:(wingsMode||ejectaMode)?4:24;
  if(!galaxyMode)$('galaxy-cluster-marker').hidden=true;
  $('galaxy-location-note').textContent=galaxyFocus===true?'Caldwell 80 · Omega Centauri · 900 stellar samples. Isolated close-up of the dense core and sparse halo; modeled outer diameter 450 light-years. Return to galaxy to see its position.':'Caldwell 80 · Omega Centauri lies just above the galactic disk. At galaxy scale it is about one pixel: tap its labeled ring or Find Caldwell 80 for a close-up.';
  if(galaxyMode){
@@ -168,22 +187,54 @@ function updateOutputs() {
   $('compact-note').textContent='The centered Milky Way view has three tighter, longer spiral arms, a modest bar, and a warm bulge that dims toward edge-on. Zooming reveals nested dust filaments, dark knots and smaller stellar groups that stay in place. Explore an arm jumps into the spiral; double-click another region to center it, then use the zoom slider or scroll. Reset view returns to the center. Andromeda-inspired muted disk light, broken brown dust lanes and scattered blue-white star groups add texture; small rose gas knots mark active regions. This is a stylized three-arm galaxy, not a reconstruction of the Milky Way or Andromeda. Dust has real depth and obscures stars behind it. Omega Centauri and the sparse Large Magellanic Cloud use measured Galactic bearings in one shared frame (Sun at 8.2 kpc). The Magellanic Cloud is context only, not an inspectable target. A few Milky Way stars carry faint paired ordered-dither glare rays (about one per 500 stars). LMC: longitude 280.47°, latitude −32.89°, 161,744 light-years from the Sun, below the disk. Gas shapes are illustrative. Use Galaxy + companions for true separation, or Find Caldwell 80 for its close-up. The labeled ring marks its position without enlarging the physical cluster. Positions and sizes assume a 100,000-light-year galactic disk. RFL exports span the full system: use 64³ for better gas detail. Drag to tilt; scroll to zoom. Stellar colors stay on a main-sequence palette. RFL exports the base static volume and 6,320 base stars; the finer zoom-dependent layers are preview-only. This galaxy is browser-generated and is not included in native C recipes.';
   $('cloud-rotation-control').hidden=false;
  }
- $('export-recipe').disabled=!!imagePreset||galaxyMode;
- $('export-recipe').title=galaxyMode?'This browser-generated galaxy supports PNG, density and RFL bake exports; native C recipes are unavailable.':imagePreset?'Image textures must be baked with Export RFL system.':'Save parameters for the native C baker';
-}
-function resetCamera() { galaxyFocus=false;galaxyTarget=null;$('galaxy-cluster-focus').textContent='Find Caldwell 80'; const ref=texturePresets[imagePreset]?.reference; yaw=0; pitch=galaxyMode?.85:ref?0:.20; $('zoom').value=ref?1.65:1.25; updateOutputs(); dirty=true; }
-function setMode(next) {
- mode=(cometMode||galaxyMode)?'volume':next; view='art'; dirty=true;
- if(texturePresets[imagePreset]?.reference){
-  const asset=texturePresets[imagePreset];
-  $('width').value=mode==='volume'?256:asset.previewWidth;
-  $('height').value=mode==='volume'?256:asset.previewHeight;
+ if(wingsMode){
+  for(const [id] of [...specs,...starSpecs]) {
+   $(id).disabled=!['scale','warp','threshold','stretch','exposure','opacity','star-glow'].includes(id);
+  }
+  $('art-view').disabled=$('layer2').disabled=$('mask').disabled=true;
+  $('star-summary').textContent='15 stars with diffraction spikes · no jets';
+  $('compact-note').hidden=false;
+  $('compact-note').textContent='Two fans of red gas meet along a dark dust lane. Drag to see the streams in depth. Randomize changes their paths. Domain warp controls how far they sway.';
  }
+ if(ejectaMode){
+  for(const [id] of [...specs,...starSpecs])$(id).disabled=!['exposure','opacity'].includes(id);
+  for(const id of ['art-view','layer2','mask','dither'])$(id).disabled=true;
+  $('star-summary').textContent='Detached plasma · no embedded stars';
+  $('compact-note').hidden=false;
+  $('compact-note').textContent='Drag to orbit the ejected gas. Randomize changes its filaments. Use Color to set the source star’s tint. The RFL export stores one local volume. Flight handles travel and expansion.';
+ }
+ const browserVolume=galaxyMode||wingsMode||ejectaMode;
+ $('export-recipe').disabled=!!imagePreset||browserVolume;
+ $('export-recipe').title=browserVolume?'Use PNG, density or RFL export for this browser volume.':imagePreset?'Image textures must be baked with Export RFL system.':'Save parameters for the native C baker';
+}
+
+function resetCamera() {
+ galaxyFocus=false;
+ galaxyTarget=null;
+ $('galaxy-cluster-focus').textContent='Find Caldwell 80';
+ const asset = texturePresets[imagePreset]; // Reference views and Crimson Wings face the camera.
+ yaw=0;
+ pitch=galaxyMode ? .85 : (asset?.reference||wingsMode||ejectaMode) ? 0 : .20;
+ $('zoom').value=(wingsMode||ejectaMode) ? 1 : asset?.zoom ?? 1.25;
+ updateOutputs();
+ dirty=true;
+}
+
+function setMode(next) {
+ mode=(cometMode||galaxyMode||wingsMode||ejectaMode)?'volume':next; view='art'; dirty=true;
+ const asset = texturePresets[imagePreset]; // Keep portrait framing when comparing views.
+
+ if (asset?.reference) {
+  const square = mode === 'volume' && !asset.useSourceSize;
+  $('width').value = square ? 256 : asset.previewWidth ?? asset.width;
+  $('height').value = square ? 256 : asset.previewHeight ?? asset.height;
+ }
+
  $('volume-view').setAttribute('aria-pressed',mode==='volume');
  $('art-view').setAttribute('aria-pressed',mode==='texture');
  $('density-view').setAttribute('aria-pressed','false');
  $('motion-controls').hidden=$('view-controls').hidden=mode!=='volume';
- $('mode-label').textContent = galaxyMode?'GALAXY · VOLUMETRIC DUST & PIXEL STARS':cometMode?'COMETS · DIRECTIONAL 3D VOLUME':texturePresets[imagePreset]?.reference?(mode==='volume'?'REFERENCE NEBULA · 3D VOLUME':'REFERENCE TEXTURE') : imagePreset?(mode==='volume'?'IMAGE VOLUME · ANIMATED DEPTH':'IMAGE TEXTURE · ORIGINAL PIXELS'):(mode==='volume'?'LIVE VOLUME · 3D NOISE':'LIVE TEXTURE · 2D NOISE');
+ $('mode-label').textContent = ejectaMode?'STELLAR EJECTA · LOCAL VOLUME':wingsMode?'CRIMSON WINGS · 3D FILAMENTS':galaxyMode?'GALAXY · VOLUMETRIC DUST & PIXEL STARS':cometMode?'COMETS · DIRECTIONAL 3D VOLUME':texturePresets[imagePreset]?.reference?(mode==='volume'?'REFERENCE NEBULA · 3D VOLUME':'REFERENCE TEXTURE') : imagePreset?(mode==='volume'?'IMAGE VOLUME · ANIMATED DEPTH':'IMAGE TEXTURE · ORIGINAL PIXELS'):(mode==='volume'?'LIVE VOLUME · 3D NOISE':'LIVE TEXTURE · 2D NOISE');
  $('gesture-hint').textContent = mode==='volume'?'Drag / arrow keys to rotate':'Nearest-neighbor pixels · RGBA';
  $('viewport').classList.toggle('volume',mode==='volume');
  $('tile').disabled=mode==='volume';
@@ -196,7 +247,10 @@ function show() {
  let data=last.rgba;
  if(view==='density') {
   data=new Uint8ClampedArray(last.width*last.height*4);
-  last.density.forEach((d,i)=>{data[i*4]=data[i*4+1]=data[i*4+2]=d;data[i*4+3]=255});
+  last.density.forEach((
+    d,
+    i
+  )=>{data[i*4]=data[i*4+1]=data[i*4+2]=d;data[i*4+3]=255});
  }
  canvas.getContext('2d').putImageData(new ImageData(data,last.width,last.height),0,0);
  updateClusterLocator();
@@ -218,11 +272,11 @@ function sendFrame(now) {
  let seed=Number($('seed').value);
  if(!Number.isFinite(seed)) seed=42871;
  seed=Math.min(2147483647,Math.max(0,Math.trunc(seed))); $('seed').value=seed;
- worker.postMessage({id:++seq,mode,texture:imagePreset,galaxy:galaxyMode,galaxyFocus,galaxyTarget,nova:novaMode,compact:compactMode,comet:cometParams(),cloudRotation:Number($('cloud-rotation').value),revision:sceneRevision,params:params(),space:spaceParams(),width:+$('width').value,height:+$('height').value,seed,colors,reflectionColors,time,yaw,pitch,zoom:+$('zoom').value});
+ worker.postMessage({id:++seq,mode,texture:imagePreset,preset:$('preset').value,galaxy:galaxyMode,galaxyFocus,galaxyTarget,nova:novaMode,compact:compactMode,comet:cometParams(),cloudRotation:Number($('cloud-rotation').value),revision:sceneRevision,params:params(),space:spaceParams(),width:+$('width').value,height:+$('height').value,seed,colors,reflectionColors,time,yaw,pitch,zoom:+$('zoom').value});
 }
 function frame(now) {
  const dt=Math.min(.1,(now-lastTick)/1000); lastTick=now;
- const moving = mode==='volume' && !paused && !document.hidden && +$('speed').value>0;
+ const moving = mode==='volume' && (!ejectaMode||$('orbit').checked) && !paused && !document.hidden && +$('speed').value>0;
  if(moving) {
   time+=dt*$('speed').value;
   if($('orbit').checked) yaw=(yaw+dt*.13*$('speed').value)%(Math.PI*2);
@@ -240,6 +294,8 @@ function background() {
  for(let i=0;i<340;i++){const x=rng()*c.width,y=rng()*c.height,a=.15+rng()*.45,s=rng()>.98?2:1;ctx.fillStyle=`rgba(190,194,225,${a})`;ctx.fillRect(x,y,s,s)}
 }
 const presets = {
+ 'stellar-ejecta':{palette:2,exposure:1.5,opacity:1},
+ 'crimson-wings':{palette:8,threshold:0,exposure:1,opacity:1},
  'barred-galaxy':{palette:0,exposure:1.2,opacity:.85},
  'blue-reflection':{palette:7,scale:4.8,octaves:6,persistence:.58,lacunarity:2.1,warp:2.4,threshold:.48,mask:0,mix:.45,stretch:1.15,softness:.28,exposure:1.25,opacity:.92},
  veil:{palette:0,scale:5,warp:1.2,threshold:.38,mask:0,mix:.35,stretch:1,exposure:.95},
@@ -258,39 +314,57 @@ function restartNova() {
  $('threshold').value=.15;$('cavity-radius').value=.12;updateOutputs();
 }
 function preset(name) {
- if(galaxyMode&&name!=='barred-galaxy'&&galaxyPrevious){
-  for(const id of ['width','height','background','zoom','speed','star-glow'])$(id).value=galaxyPrevious[id];
-  $('orbit').checked=galaxyPrevious.orbit;background();galaxyPrevious=null;
+ if(volumePrevious){
+  $('zoom').max=24;
+  for(const id of volumeControls) $(id).value=volumePrevious[id];
+  $('orbit').checked=volumePrevious.orbit;background();volumePrevious=null;
  }
+ ejectaMode=name==='stellar-ejecta';
+ wingsMode=name==='crimson-wings';
  galaxyMode=name==='barred-galaxy';galaxyFocus=false;galaxyTarget=null;$('galaxy-cluster-focus').textContent='Find Caldwell 80';
  const nextComet=cometPresets[name]||0;
  if(!nextComet&&cometMode&&cometPrevious){
-  starSpecs.forEach(([id],i)=>$(id).value=cometPrevious.stars[i]);
+  starSpecs.forEach((
+    [id],
+    i
+  )=>$(id).value=cometPrevious.stars[i]);
   for(const id of ['width','height','background','zoom','rfl-side'])$(id).value=cometPrevious[id];
   $('orbit').checked=cometPrevious.orbit;background();cometPrevious=null;
  }
  cometMode=nextComet;
  if(blueReflectionPrevious && name!=='blue-reflection') {
-  starSpecs.forEach(([id],i)=>$(id).value=blueReflectionPrevious.stars[i]);
+  starSpecs.forEach((
+    [id],
+    i
+  )=>$(id).value=blueReflectionPrevious.stars[i]);
   $('zoom').value=blueReflectionPrevious.zoom;
   blueReflectionPrevious=null;
  }
 
  const nextCompact=compactPresets[name]||0;
  if(!nextCompact&&compactMode&&compactPrevious){
-  starSpecs.forEach(([id],i)=>$(id).value=compactPrevious.stars[i]);
+  starSpecs.forEach((
+    [id],
+    i
+  )=>$(id).value=compactPrevious.stars[i]);
   $('background').value=compactPrevious.background;$('orbit').checked=compactPrevious.orbit;
   $('zoom').value=compactPrevious.zoom;background();compactPrevious=null;
  }
  const enteringNova=name==='nova'?1:name==='nova-b'?2:0;
  if(!enteringNova&&novaMode&&novaPrevious) {
-  starSpecs.forEach(([id],i)=>$(id).value=novaPrevious.stars[i]);
+  starSpecs.forEach((
+    [id],
+    i
+  )=>$(id).value=novaPrevious.stars[i]);
   $('background').value=novaPrevious.background;$('orbit').checked=novaPrevious.orbit;background();novaPrevious=null;
  }
  const enteringImage=!!texturePresets[name];
  if(enteringImage&&!imagePreset)imagePrevious={stars:starSpecs.map(([id])=>$(id).value),width:$('width').value,height:$('height').value,background:$('background').value,orbit:$('orbit').checked,zoom:$('zoom').value};
  if(!enteringImage&&imagePreset&&imagePrevious){
-  starSpecs.forEach(([id],i)=>$(id).value=imagePrevious.stars[i]);
+  starSpecs.forEach((
+    [id],
+    i
+  )=>$(id).value=imagePrevious.stars[i]);
   $('width').value=imagePrevious.width;$('height').value=imagePrevious.height;$('background').value=imagePrevious.background;$('orbit').checked=imagePrevious.orbit;$('zoom').value=imagePrevious.zoom;background();imagePrevious=null;
  }
  if(name==='blue-reflection'&&!blueReflectionPrevious)blueReflectionPrevious={stars:starSpecs.map(([id])=>$(id).value),zoom:$('zoom').value};
@@ -308,7 +382,7 @@ function preset(name) {
  novaMode=enteringNova;sceneRevision++;
  $('nova-controls').hidden=!novaMode;
  $('reflection-palette').hidden=novaMode!==2;
- $('palette-label').textContent=novaMode?'Hydrogen palette':'Palette';
+ $('palette-label').textContent=ejectaMode?'Source star color':novaMode?'Hydrogen palette':'Palette';
  if(novaMode) {
   $('star-count').value=1;$('jet-fraction').value=.5;$('star-spread').value=1;$('cavity-radius').value=.12;
   $('background').value='black';$('orbit').checked=false;background();resetCamera();setMode('volume');restartNova();
@@ -317,11 +391,22 @@ function preset(name) {
  for(const [k,v] of Object.entries(enteringImage?{palette:0,scale:5,warp:1.2,threshold:.10,mask:3,mix:.35,stretch:1,softness:.45,exposure:1,opacity:1}:cometMode?{palette:1,exposure:1.3,opacity:.9}:compactMode?{palette:1,scale:5,warp:1.2,threshold:.38,mask:2,mix:.35,stretch:1,softness:.30,exposure:1.2,opacity:1}:presets[name])) $(k).value=v;
  $('tile').checked=false; $('layer2').checked=true; $('dither').checked=true;
  setColors(palettes[+$('palette').value]); $('output-title').textContent=$('preset').selectedOptions[0].textContent;
- if(galaxyMode){
-  if(!galaxyPrevious)galaxyPrevious=Object.fromEntries(['width','height','background','zoom','speed','star-glow'].map(id=>[id,$(id).value]).concat([['orbit',$('orbit').checked]]));
-  $('width').value=$('height').value='256';$('background').value='black';$('orbit').checked=false;
-  $('star-glow').value=1;$('speed').value=1;$('zoom').value=1.15;
-  galaxyFocus=false;$('zoom').value=1.15;time=0;yaw=.25;pitch=.85;paused=false;$('pause').textContent='Pause motion';$('pause').setAttribute('aria-pressed','false');background();setMode('volume');
+ if(galaxyMode||wingsMode||ejectaMode){
+  volumePrevious=Object.fromEntries(volumeControls.map(id => [id,$(id).value]));
+  volumePrevious.orbit=$('orbit').checked;
+  $('width').value=wingsMode?'384':ejectaMode?'192':'256';
+  $('height').value=wingsMode?'512':ejectaMode?'192':'256';
+  $('background').value='black';$('orbit').checked=ejectaMode;
+  if(wingsMode||ejectaMode)$('rfl-side').value='64';
+  $('star-glow').value=1;$('speed').value=1;$('zoom').value=galaxyMode?1.15:1;
+  time=0;
+  yaw=galaxyMode?.25:0;
+  pitch=galaxyMode?.85:0;
+  paused=false;
+  $('pause').textContent='Pause motion';
+  $('pause').setAttribute('aria-pressed','false');
+  background();
+  setMode('volume');
  }else if(cometMode){
   cometSpecs.forEach(([id,,,,,value])=>$(id).value=value);
   $('comet-width').value=cometMode===3?.08:cometMode===2?.11:.15;
@@ -343,16 +428,32 @@ function preset(name) {
  }else if(enteringImage){
   $('width').value=$('height').value='347';$('star-count').value=0;$('dither').checked=false;
   $('background').value='black';background();time=0;yaw=0;pitch=0;
-  if(texturePresets[name].reference){
-   const asset=texturePresets[name];
-   for(const [id,size,native] of [['width',asset.previewWidth,asset.width],['height',asset.previewHeight,asset.height]]){
-    const select=$(id);
-    for(const n of [size,native])if(!Array.from(select.options).some(option=>Number(option.value)===n)){
-     const option=document.createElement('option');option.value=n;option.textContent=String(n);select.append(option);
+
+  if (texturePresets[name].reference) {
+   const asset = texturePresets[name]; // Offer the decoded size and any smaller texture preview.
+
+   for (const [id, preview] of [['width', asset.previewWidth], ['height', asset.previewHeight]]) {
+    const select = $(id);
+
+    for (const size of [asset[id], preview]) {
+     if (size && !Array.from(select.options).some(option => Number(option.value) === size)) {
+      select.add(new Option(String(size), String(size)));
+     }
     }
-    select.value=size;
    }
-   $('orbit').checked=true;$('zoom').value=1.65;$('width').value=$('height').value='256';paused=false;$('pause').textContent='Pause motion';$('pause').setAttribute('aria-pressed','false');if(+$('speed').value===0)$('speed').value=1;$('jet-length').value=1;$('jet-fraction').value=0;$('star-glow').value=1;
+
+   $('orbit').checked = asset.orbit ?? true;
+   $('zoom').value = asset.zoom;
+   $('star-count').value = asset.starLimit ?? asset.stars.length;
+   $('jet-length').value = 1;
+   $('jet-fraction').value = 0;
+   $('star-glow').value = 1;
+   paused = false;
+   $('pause').textContent = 'Pause motion';
+   $('pause').setAttribute('aria-pressed', 'false');
+
+   if (+$('speed').value === 0) $('speed').value = 1;
+
    setMode('volume');
   }else setMode('texture');
  }else setMode(mode);
@@ -368,7 +469,8 @@ $('preset').addEventListener('change',()=>preset($('preset').value));
 $('nova-replay').addEventListener('click',restartNova);
 $('seed').addEventListener('change',()=>{if(novaMode)restartNova()});
 $('reset').addEventListener('click',()=>{
- galaxyMode=false;galaxyPrevious=null;cometMode=0;cometPrevious=null;imagePreset='';imagePrevious=null;blueReflectionPrevious=null;compactMode=0;compactPrevious=null;failed=false;
+ if(volumePrevious)$('rfl-side').value=volumePrevious['rfl-side'];
+ ejectaMode=false;wingsMode=false;galaxyMode=false;volumePrevious=null;cometMode=0;cometPrevious=null;imagePreset='';imagePrevious=null;blueReflectionPrevious=null;compactMode=0;compactPrevious=null;failed=false;
  novaMode=false;novaPrevious=null;$('nova-controls').hidden=true;
  $('preset').value='veil';$('seed').value=42871;$('width').value=$('height').value='192';$('background').value='space';
  starSpecs.forEach(([id,,,,,val])=>$(id).value=val);
@@ -409,7 +511,7 @@ $('viewport').addEventListener('pointermove',e=>{
  yaw-=(e.clientX-pointer.x)*.009;pitch=Math.max(-1.5,Math.min(1.5,pitch+(e.clientY-pointer.y)*.009));
  pointer.x=e.clientX;pointer.y=e.clientY;dirty=true;
 });
-for(const type of ['pointerup','pointercancel','lostpointercapture']) $('viewport').addEventListener(type,()=>pointer=null);
+for(const type /* Event type to subscribe to for nebula workbench app. */ of ['pointerup','pointercancel','lostpointercapture']) $('viewport').addEventListener(type,()=>pointer=null);
 // Recenter on the disk plane using the basis of the last completed frame.
 // Near edge-on, the view plane is a better target than an unstable plane hit.
 $('viewport').addEventListener('dblclick',e=>{
@@ -418,8 +520,14 @@ $('viewport').addEventListener('dblclick',e=>{
  const px=(e.clientX-rect.left-(rect.width-last.width*scale)/2)/scale,py=(e.clientY-rect.top-(rect.height-last.height*scale)/2)/scale;
  if(px<0||py<0||px>=last.width||py>=last.height)return;
  const {right,up,forward,center,span}=last.camera,tx=(px-last.width/2)/last.height*span,ty=(last.height/2-py)/last.height*span;
- let point=right.map((v,j)=>[center.x,center.y,center.z][j]+v*tx+up[j]*ty);
- if(Math.abs(forward[1])>.15){const distance=-point[1]/forward[1];point=point.map((v,j)=>v+forward[j]*distance);}
+ let point=right.map((
+   v,
+   j
+ )=>[center.x,center.y,center.z][j]+v*tx+up[j]*ty);
+ if(Math.abs(forward[1])>.15){const distance=-point[1]/forward[1];point=point.map((
+   v,
+   j
+ )=>v+forward[j]*distance);}
  if(Math.hypot(point[0],point[2])>1.27)return;
  galaxyTarget={x:point[0],y:Math.max(-.15,Math.min(.15,point[1])),z:point[2]};
  $('orbit').checked=false;dirty=true;
@@ -459,20 +567,29 @@ $('export-density').addEventListener('click',()=>{
 function recipe() {
  const clean=$('output-title').textContent.replace(/[^ -~]/g,' ').slice(0,63);
  return ['RFL_NEBULA_RECIPE 1',`name=${clean}`,`seed=${Math.max(0,Number($('seed').value))>>>0}`,`side=${$('rfl-side').value}`,
-  ...params().map((v,i)=>`p${i}=${v}`),...spaceParams().concat(+novaMode,compactMode,Number($('cloud-rotation').value),...cometParams()).map((v,i)=>`s${i}=${v}`),
-  ...colors.concat(novaMode===2?reflectionColors:[]).map((v,i)=>`c${i}=${v.slice(1)}`)].join('\n')+'\n';
+  ...params().map((v,i)=>`p${i}=${v}`),...spaceParams().concat(+novaMode,compactMode,Number($('cloud-rotation').value),...cometParams()).map((
+    v,
+    i
+  )=>`s${i}=${v}`),
+  ...colors.concat(novaMode===2?reflectionColors:[]).map((
+    v,
+    i
+  )=>`c${i}=${v.slice(1)}`)].join('\n')+'\n';
 }
 $('export-recipe').addEventListener('click',()=>download(new Blob([recipe()],{type:'text/plain'}),`nebula-${$('preset').value}-${$('seed').value}.nebula`));
 $('export-rfl').addEventListener('click',()=>{
  if(failed||exportingRfl||!worker)return;
  exportingRfl=true;$('export-rfl').disabled=true;
- $('rfl-status').textContent='Baking animation and distance levels…';
- worker.postMessage({action:'export-rfl',mode:'volume',texture:imagePreset,galaxy:galaxyMode,galaxyFocus,nova:novaMode,compact:compactMode,comet:cometParams(),cloudRotation:Number($('cloud-rotation').value),seed:Math.max(0,Number($('seed').value))>>>0,
+ $('rfl-status').textContent=ejectaMode?'Baking a local gas volume and distance levels…':'Baking animation and distance levels…';
+ worker.postMessage({action:'export-rfl',mode:'volume',texture:imagePreset,preset:$('preset').value,galaxy:galaxyMode,galaxyFocus,nova:novaMode,compact:compactMode,comet:cometParams(),cloudRotation:Number($('cloud-rotation').value),seed:Math.max(0,Number($('seed').value))>>>0,
   params:params(),space:spaceParams(),colors:[...colors],reflectionColors:[...reflectionColors],side:+$('rfl-side').value,name:$('output-title').textContent});
 });
 function fail(message){failed=true;busy=false;$('loading').hidden=false;$('loading').textContent='The generator could not start. Reload to try again.';$('status').textContent=message;$('export').disabled=$('export-density').disabled=true}
 setColors(colors);background();updateOutputs();setMode('volume');
-$('preset').value='veil';preset('veil');
+const requestedPreset = new URLSearchParams(location.search).get('preset'); // Optional direct preview link.
+$('preset').value = Array.from($('preset').options).some(option => option.value === requestedPreset)
+ ? requestedPreset : 'veil';
+preset($('preset').value);
 try{
  worker=new Worker('engine.js');
  worker.onmessage=({data:m})=>{
