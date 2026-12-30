@@ -1,8 +1,31 @@
-importScripts('texture-presets.js', 'reference-presets.js', 'galaxy.js');
-const texturePresets={...globalThis.NEBULA_TEXTURE_PRESETS,...globalThis.NEBULA_REFERENCE_PRESETS};
+importScripts('texture-presets.js', 'reference-presets.js', 'portrait-presets.js', 'galaxy.js');
+const texturePresets={...globalThis.NEBULA_TEXTURE_PRESETS,...globalThis.NEBULA_REFERENCE_PRESETS,...globalThis.NEBULA_PORTRAITS};
+let wings, spire, ejecta;
 let engine,volumeKey='',textureKey='',imageKey='';
 const images=new Map();
 const ready=fetch('nebula.wasm').then(r=>{if(!r.ok)throw Error('Could not load the C engine');return r.arrayBuffer()}).then(bytes=>WebAssembly.instantiate(bytes,{})).then(r=>engine=r.instance.exports);
+/** Share the decoded portrait between the C texture renderer and the 3D star and gas model. */
+async function loadPortrait(asset) {
+  const {image, integrity, width, height} = asset;
+  const response = await fetch(image, {integrity}); // Keep the source pinned without a second bundle.
+
+  if (!response.ok) {
+    throw Error(`Could not load ${asset.label}`);
+  }
+
+  const bitmap = await self.createImageBitmap(await response.blob());
+
+  try {
+    const context = new self.OffscreenCanvas(width, height).getContext('2d');
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(bitmap, 0, 0, width, height);
+
+    return context.getImageData(0, 0, width, height).data;
+  } finally {
+    bitmap.close();
+  }
+}
+
 async function selectImage(key='') {
  if(key===imageKey)return;
  if(!key){engine.nebula_image_set(0,0);engine.nebula_reference_set(0,0,0,0,0);imageKey='';volumeKey='';return;}
@@ -18,7 +41,7 @@ async function selectImage(key='') {
  }
  new Uint8Array(engine.memory.buffer,engine.nebula_image_buffer(),bytes.length).set(bytes);
  engine.nebula_reference_set(0,0,0,0,0);
- if(asset.reference){
+ if(asset.cloud){
   for(const [field,pointer] of [['cloud','nebula_reference_cloud_buffer'],['depth','nebula_reference_depth_buffer']]){
    let data=images.get(asset[field]);
    if(!data){
@@ -42,14 +65,28 @@ self.onmessage=({data:m})=>{requests=requests.then(()=>handle(m));};
 async function handle(m){
  try{
   const start=performance.now();
-  if(m.galaxy){
-   if(m.action==='export-rfl'){
-    const bytes=NebulaGalaxy.bake(m);self.postMessage({action:'export-rfl',bytes,seed:m.seed,name:m.name,ms:performance.now()-start},[bytes.buffer]);return;
+  // Keep the classic worker for the C engine. Only fetch a JS volume when selected.
+  let volume = m.galaxy ? NebulaGalaxy : null;
+  const texture = m.texture || (Object.hasOwn(texturePresets, m.preset) ? m.preset : '');
+  if (m.preset === 'crimson-wings') {
+   volume = wings ??= (await import('./crimson-wings.js')).createCrimsonWings();
+  } else if (m.preset === 'stellar-ejecta') {
+   volume = ejecta ??= (await import('./ejecta-preview.js')).createEjectaPreview();
+  } else if (texture === 'emerald-spire') {
+   const asset = texturePresets[texture];
+   if (!images.has(texture)) images.set(texture, await loadPortrait(asset));
+   if (m.mode === 'volume' || m.action === 'export-rfl') {
+    volume = spire ??= (await import('./emerald-spire.js')).createEmeraldSpire(asset, images.get(texture));
    }
-   const result=NebulaGalaxy.render(m);
+  }
+  if (volume) {
+   if(m.action==='export-rfl'){
+    const bytes=volume.bake(m);self.postMessage({action:'export-rfl',bytes,seed:m.seed,name:m.name,ms:performance.now()-start},[bytes.buffer]);return;
+   }
+   const result=volume.render(m);
    self.postMessage({id:m.id,revision:m.revision,nova:null,cometGeometry:null,yaw:m.yaw,pitch:m.pitch,width:m.width,height:m.height,...result,seed:m.seed,mode:'volume',time:m.time,ms:performance.now()-start},[result.rgba.buffer,result.density.buffer]);return;
   }
-  await ready;await selectImage(m.texture);
+  await ready;await selectImage(texture);
   // Nova owns its cutoff schedule; keep the build key stable as the UI tracks it.
   if(m.nova)m.params[8]=.15;
   m.params.forEach((v,i)=>engine.nebula_set(i,v));

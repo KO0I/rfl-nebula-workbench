@@ -352,3 +352,17 @@ PNG/density exports capture the current detailed preview. RFL exports still bake
 Inspiration: Elite Dangerous's deterministic, large-to-small procedural approach, described by Frontier in its [planetary technology / Stellar Forge Q&A](https://store.steampowered.com/news/posts/?appids=359320&enddate=1614874210&feed=steam_community_announcements). This implementation does not reproduce Stellar Forge or use Elite assets.
 
 Validation: `node tests/check_galaxy_detail.mjs`, `node tests/check_galaxy.mjs`, and `node tests/check_galaxy_worker.mjs`. Checks cover deterministic zoom round-trips, continuous octave transitions, high-zoom exposure, the dimmer edge-on core, arm recentering, companion isolation and unchanged base export behavior. Offline RGBA renders are inspected at overview, edge-on, 12×, 80× and 512×. Interactive browser QA is unavailable in this environment.
+
+## Browser volume presets
+
+- **Stellar ejecta** isolates a detached prominence. Orbit the gas to inspect its
+  depth, randomize its shape and change its source star color. RFL export bakes
+  a local density field. Flight handles its world position, expansion and fading.
+- **Crimson Wings** animates twin fans of gas around a dark lane with fifteen stars.
+  The RFL export includes the flow animation.
+- **Emerald Spire** uses its bundled portrait in Texture mode. Volume mode builds
+  a three-dimensional cloud, with the brightest 64 stars included in RFL exports.
+
+Open the workbench over HTTP. The dedicated worker loads each of these modules
+locally on first use. Run `node tests/check_browser_volumes.mjs` to test volume
+rendering and RFL exports.
